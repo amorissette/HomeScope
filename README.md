@@ -1,0 +1,161 @@
+# HomeScope
+
+Search and analyze U.S. housing market trends with Elasticsearch.
+
+HomeScope turns Redfin's public metro-level housing data into a search engine. Each
+metro-month becomes one Elasticsearch document holding the numbers (median sale price,
+inventory, days on market, year-over-year changes) plus a short generated text summary
+such as *"sharply falling prices (-6.9% year over year); falling inventory (-2.5%);
+balanced market; homes selling slowly"*. Plain-language queries are ranked with BM25 and
+can be narrowed with metro, state and date filters. Aggregations show how a single market
+has trended.
+
+CS 410 Text Information Systems, Fall 2026. Andrew Morissette (ajm43).
+
+## Requirements
+
+| Tool | Version |
+|---|---|
+| Docker Desktop | any recent version, with about 4 GB of memory available |
+| Python | 3.10 or newer |
+| Git | any |
+
+Elasticsearch runs locally under the free Basic license; no paid features are used.
+
+## Quick start
+
+```bash
+git clone https://github.com/amorissette/HomeScope.git homescope
+cd homescope
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+
+docker compose up -d               # start Elasticsearch on localhost:9200
+curl http://localhost:9200         # wait until this returns JSON with a version number
+
+python homescope.py download       # Redfin monthly metro data (about 80 MB)
+python homescope.py index          # build the "housing" index (about 147,000 documents)
+```
+
+## Usage
+
+```bash
+# Free-text search, ranked by BM25
+python homescope.py search "falling prices rising inventory"
+
+# Filters: metro, state, date range (YYYY-MM), number of results
+python homescope.py search "prices falling" --metro "Austin, TX"
+python homescope.py search "hot market low inventory" --state TX
+python homescope.py search "price drop" --from 2025-01 --to 2025-12 --top 20
+
+# Monthly trend for one metro (date-histogram aggregation)
+python homescope.py trends "Austin, TX" --metric median_sale_price
+python homescope.py trends "Austin, TX" --metric inventory --months 36
+```
+
+Metrics for `trends`: `median_sale_price`, `median_sale_price_yoy`, `inventory`,
+`inventory_yoy`, `new_listings`, `median_dom`, `months_of_supply`.
+
+Set `ES_URL` to use an Elasticsearch server other than `http://localhost:9200`.
+
+## How it works
+
+1. **Load.** `download` fetches Redfin's monthly housing market data for all metro
+   areas. `index` keeps the non-seasonally-adjusted row for each metro and month, and
+   skips months with fewer than 50 homes for sale, where medians are too noisy.
+2. **Summarize.** Each row gets a description of its price level, price and inventory
+   trends (thresholds: ±1% and ±5% year over year), market balance (months of supply
+   under 3 = sellers market, over 6 = buyers market) and selling speed (median days on
+   market under 30 = fast, over 60 = slow). The metro name is kept out of the description
+   so that places such as *Price, UT* or *Twin Falls, ID* don't match condition words;
+   use `--metro` to choose a place.
+3. **Index.** Documents store numeric fields plus the description, analyzed four ways:
+   default BM25, BM25 with custom parameters (`k1=0.8`, `b=0.3`), a search-time synonym
+   analyzer that maps everyday words (*drop*, *hot*, *listings*) onto the description's
+   vocabulary (*falling*, *sellers*, *inventory*), and word pairs (shingles) so that
+   *falling prices* outranks *falling inventory* for a query about prices.
+4. **Search.** A `bool` query combines the text match with `match_phrase`, `term` and
+   `range` filters. Ties are broken by newest month first.
+
+## Evaluation
+
+`eval/queries.json` holds 30 test queries, some with metro, state or date filters, each
+with its grading criteria. Five retrieval configurations are compared:
+
+| Config | Query |
+|---|---|
+| `bm25` | match on the description |
+| `boosted` | multi-match on metro name (boost 3) and description |
+| `tuned` | match on the description with `k1=0.8`, `b=0.3` |
+| `synonyms` | match with the synonym search analyzer |
+| `pairs` | `synonyms` plus a boost for matching word pairs (default for `search`) |
+
+```bash
+python homescope.py judge      # grade pooled top-10 results 0/1/2 -> eval/qrels.json
+python homescope.py evaluate   # Precision@10 and nDCG@10 per configuration
+```
+
+Relevance judgments in `eval/qrels.json` cover the pooled top 10 results of every
+configuration (551 results), each graded 0, 1 or 2 by the query's criteria in
+`eval/queries.json`. `judge` grades new pooled results interactively (progress is saved
+after every answer; `q` quits). Precision@10 counts grades 1 and 2 as relevant; nDCG@10
+uses gains of 2^grade - 1.
+
+Results (146,665 documents, 30 queries):
+
+| Config | P@10 | nDCG@10 |
+|---|---|---|
+| `bm25` | 0.833 | 0.768 |
+| `boosted` | 0.677 | 0.573 |
+| `tuned` | 0.833 | 0.791 |
+| `synonyms` | 0.973 | 0.931 |
+| `pairs` | 0.977 | 0.921 |
+
+Synonyms gave the largest gain, because everyday query words (*drop*, *hot*, *up*) do not
+appear in the descriptions. Boosting the metro name hurt: place names such as *Price, UT*
+matched query words. Lower `b` (less length normalization) slightly improved nDCG. Word
+pairs fixed the two queries where direction matters, *falling prices rising inventory*
+(nDCG@10 0.62 to 1.00) and *low supply rising prices* (0.57 to 1.00), but lowered three
+others where a literal pair favored partial matches, so overall it ties with synonyms.
+
+Because grading follows the same thresholds used to write the descriptions, these numbers
+measure how well each configuration maps plain-language queries onto market conditions,
+not the accuracy of the thresholds themselves.
+
+To try other BM25 parameters, change `k1` and `b` in `SETTINGS` in `homescope.py`,
+then run `index` and `evaluate` again.
+
+## Tests
+
+```bash
+python -m pytest
+```
+
+The tests cover data filtering, summary generation, query construction and the
+evaluation metrics, and do not need a running Elasticsearch server.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `curl` can't connect to port 9200 | Elasticsearch is still starting; wait a minute and check `docker compose ps` |
+| The container stops right away | Give Docker at least 4 GB of memory in Docker Desktop settings |
+| Searches return nothing | Run `python homescope.py index` again |
+| `ModuleNotFoundError` | Activate the virtual environment and rerun `pip install -r requirements.txt` |
+
+## Project layout
+
+```
+homescope.py         command-line tool: download, index, search, trends, judge, evaluate
+docker-compose.yml   single-node Elasticsearch 8.15 for local use
+data/                downloaded Redfin data (not committed)
+eval/queries.json    evaluation queries and grading criteria
+eval/qrels.json      relevance judgments
+tests/               unit tests
+```
+
+## Data
+
+Housing data from the [Redfin Data Center](https://www.redfin.com/news/data-center/),
+provided by Redfin, a national real estate brokerage.
