@@ -78,6 +78,51 @@ Set `ES_URL` to use an Elasticsearch server other than `http://localhost:9200`.
 4. **Search.** A `bool` query combines the text match with `match_phrase`, `term` and
    `range` filters. Ties are broken by newest month first.
 
+## Implementation
+
+All of the code is in `homescope.py` (about 280 lines), in four parts.
+
+**Configuration (top of file)**
+
+| Name | Purpose |
+|---|---|
+| `COLUMNS`, `NUMERIC` | Redfin CSV columns kept and the field names they become |
+| `MIN_INVENTORY` | months with fewer homes for sale (50) are skipped |
+| `SYNONYMS` | search-time synonym rules (`drop => falling`, `hot => sellers`, ...) |
+| `SETTINGS` | index settings: the custom `tuned` BM25 similarity and the analyzers `txt` (stop words + English stemmer), `txt_syn` (adds `synonym_graph`) and `txt_pairs` (adds two-word shingles) |
+| `MAPPINGS` | field types: `region` (text, plus a `raw` keyword), `state` (keyword), `month` (date), numeric fields (float), and `summary` with sub-fields `tuned`, `syn` and `pairs` |
+| `CONFIGS` | one function per retrieval configuration, each turning query text into an Elasticsearch query |
+
+**Data**
+
+| Function | What it does |
+|---|---|
+| `load(path)` | reads the CSV with pandas, keeps non-seasonally-adjusted rows with at least 50 homes for sale, converts percents to fractions, pulls the state code out of the metro name, drops duplicates |
+| `trend(change)` | turns a year-over-year change into *sharply falling*, *falling*, *flat*, *rising* or *sharply rising* (±1% and ±5%) |
+| `summarize(row)` | writes the text description that BM25 searches |
+| `to_doc(row)` | builds one Elasticsearch document; the id is `metro\|month`, so rerunning `index` replaces documents instead of duplicating them |
+
+**Search and trends**
+
+| Function | What it does |
+|---|---|
+| `search(es, text, ...)` | builds a `bool` query: the configuration's text query in `must`, metro, state and date filters in `filter` (filters do not change scores) |
+| `trends(es, metro, metric)` | `terms` aggregation on `region.raw`, then a monthly `date_histogram` with an `avg` of the metric |
+
+**Evaluation**
+
+| Function | What it does |
+|---|---|
+| `run_query(es, q, config)` | runs one test query from `eval/queries.json` under one configuration |
+| `judge(es)` | pools the top 10 of every configuration and asks for a 0/1/2 grade for each unjudged result, saving to `eval/qrels.json` |
+| `metrics(ranked, rels)` | Precision@10 and nDCG@10 for one query |
+| `evaluate(es)` | averages both metrics over all judged queries for each configuration |
+
+`main()` defines the command-line interface with `argparse`: subcommands `download`,
+`index`, `search`, `trends`, `judge` and `evaluate`. `download` uses only the standard
+library; every other command connects to `ES_URL` with the official `elasticsearch`
+Python client, and `index` loads documents with `helpers.bulk`.
+
 ## Evaluation
 
 `eval/queries.json` holds 30 test queries, some with metro, state or date filters, each
@@ -144,6 +189,7 @@ evaluation metrics, and do not need a running Elasticsearch server.
 | The container stops right away | Give Docker at least 4 GB of memory in Docker Desktop settings |
 | Searches return nothing | Run `python homescope.py index` again |
 | `ModuleNotFoundError` | Activate the virtual environment and rerun `pip install -r requirements.txt` |
+| Windows PowerShell: "running scripts is disabled on this system" when activating | Run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`, then activate again |
 
 ## Project layout
 
