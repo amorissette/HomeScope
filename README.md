@@ -102,7 +102,8 @@ configuration (551 results), each graded 0, 1 or 2 by the query's criteria in
 after every answer; `q` quits). Precision@10 counts grades 1 and 2 as relevant; nDCG@10
 uses gains of 2^grade - 1.
 
-Results (146,665 documents, 30 queries):
+Results (146,665 documents from Redfin's November 2026 file, 30 queries; Redfin updates
+the file monthly, so a newer download can give slightly different numbers):
 
 | Config | P@10 | nDCG@10 |
 |---|---|---|
