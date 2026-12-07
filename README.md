@@ -32,7 +32,7 @@ source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
 docker compose up -d               # start Elasticsearch on localhost:9200
-curl http://localhost:9200         # wait until this returns JSON with a version number
+curl.exe http://localhost:9200     # macOS/Linux: curl; wait until this returns JSON with a version number
 
 python homescope.py download       # Redfin monthly metro data (about 80 MB)
 python homescope.py index          # build the "housing" index (about 147,000 documents)
@@ -185,10 +185,11 @@ evaluation metrics, and do not need a running Elasticsearch server.
 
 | Problem | Fix |
 |---|---|
-| `curl` can't connect to port 9200 | Elasticsearch is still starting; wait a minute and check `docker compose ps` |
+| `curl.exe` (macOS/Linux: `curl`) can't connect to port 9200 | Elasticsearch is still starting; wait a minute and check `docker compose ps` |
 | The container stops right away | Give Docker at least 4 GB of memory in Docker Desktop settings |
 | Searches return nothing | Run `python homescope.py index` again |
 | `ModuleNotFoundError` | Activate the virtual environment and rerun `pip install -r requirements.txt` |
+| Windows PowerShell: `curl` asks a security question instead of printing JSON | Type `curl.exe`; in PowerShell, plain `curl` is an alias for `Invoke-WebRequest` |
 | Windows PowerShell: "running scripts is disabled on this system" when activating | Run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`, then activate again |
 
 ## Project layout
