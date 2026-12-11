@@ -14,7 +14,15 @@ INDEX = "housing"
 DATA_URL = ("https://redfin-public-data.s3.us-west-2.amazonaws.com/"
             "redfin_data_center/housing_market/monthly/all_metros.csv")
 DATA_FILE = Path("data/all_metros.csv")
+# Redfin's November 2026 file (the columns used here, non-seasonally-adjusted rows only).
+# The evaluation's relevance judgments were made on this data, so indexing it with
+# `index --snapshot` reproduces the documented results exactly.
+SNAPSHOT_FILE = Path("snapshot/redfin_metros_2026-11.csv.gz")
+SNAPSHOT_DOCS = 146_665
 QUERIES, QRELS = Path("eval/queries.json"), Path("eval/qrels.json")
+# Last month covered by the relevance judgments. Redfin adds a month to its file every
+# month; limiting the evaluation to judged months keeps its results reproducible.
+EVAL_END = "2026-10"
 
 # Redfin column -> field name. Percent columns are converted to fractions on load.
 COLUMNS = {
@@ -185,7 +193,8 @@ def describe(doc):
 
 
 def run_query(es, q, config, top=10):
-    hits = search(es, q["text"], q.get("state"), q.get("from"), q.get("to"), top, config,
+    end = min(q.get("to") or EVAL_END, EVAL_END)
+    hits = search(es, q["text"], q.get("state"), q.get("from"), end, top, config,
                   q.get("metro"))
     return [(h["_id"], describe(h["_source"])) for h in hits]
 
@@ -214,6 +223,11 @@ def evaluate(es):
     if not judged:
         print("No relevance judgments yet: run `python homescope.py judge` first.")
         return
+    count = es.count(index=INDEX)["count"]
+    if count != SNAPSHOT_DOCS:
+        print(f"Note: the index holds {count:,} documents, not the snapshot's {SNAPSHOT_DOCS:,}.\n"
+              "Newer Redfin data adds results that were never judged, which lowers the\n"
+              "scores. Run `python homescope.py index --snapshot` to reproduce the README.\n")
     print(f"{len(judged)} judged queries\n{'config':<10}{'P@10':>8}{'nDCG@10':>10}")
     for config in CONFIGS:
         scores = [metrics([d for d, _ in run_query(es, q, config)], qrels[q["id"]])
@@ -228,7 +242,9 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="cmd", required=True)
     sub.add_parser("download", help="download Redfin's monthly metro data")
-    sub.add_parser("index", help="(re)build the Elasticsearch index")
+    i = sub.add_parser("index", help="(re)build the Elasticsearch index")
+    i.add_argument("--snapshot", action="store_true",
+                   help="index the included November 2026 snapshot instead of the download")
     s = sub.add_parser("search", help="free-text search with optional filters")
     s.add_argument("query")
     s.add_argument("--metro", help='metro name, e.g. "Austin, TX"')
@@ -253,11 +269,16 @@ def main():
         return
     es = Elasticsearch(ES_URL, request_timeout=120)
     if args.cmd == "index":
+        path = SNAPSHOT_FILE if args.snapshot else DATA_FILE
+        if not path.exists():
+            print(f"{path} not found: run `python homescope.py download` first, "
+                  "or use `index --snapshot`.")
+            return
         es.indices.delete(index=INDEX, ignore_unavailable=True)
         es.indices.create(index=INDEX, settings=SETTINGS, mappings=MAPPINGS)
-        ok, _ = helpers.bulk(es, map(to_doc, load()), chunk_size=2000)
+        ok, _ = helpers.bulk(es, map(to_doc, load(path)), chunk_size=2000)
         es.indices.refresh(index=INDEX)
-        print(f"Indexed {ok:,} documents into '{INDEX}'")
+        print(f"Indexed {ok:,} documents from {path} into '{INDEX}'")
     elif args.cmd == "search":
         hits = search(es, args.query, args.state, args.start, args.end, args.top, args.config,
                       args.metro)
@@ -266,7 +287,11 @@ def main():
         if not hits:
             print("No results.")
     elif args.cmd == "trends":
-        for region, rows in trends(es, args.metro, args.metric, args.months).items():
+        results = trends(es, args.metro, args.metric, args.months)
+        if not results:
+            print(f'No metro matches "{args.metro}". Use the name as Redfin writes it, '
+                  'e.g. "Austin, TX".')
+        for region, rows in results.items():
             print(f"\n{region}: {args.metric}")
             for month, value in rows:
                 print(f"  {month}  {'-' if value is None else f'{value:,.2f}'}")

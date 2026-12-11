@@ -78,3 +78,9 @@ def test_search_builds_filters():
                            {"range": {"month": {"gte": "2025-01", "lte": "2025-12"}}}]
     hs.search(es, "x", config="bm25")
     assert es.kwargs["query"]["bool"] == {"must": {"match": {"summary": "x"}}, "filter": []}
+
+
+def test_snapshot_matches_documented_count():
+    rows = hs.load(hs.SNAPSHOT_FILE)
+    assert len(rows) == hs.SNAPSHOT_DOCS
+    assert max(r["period_begin"] for r in rows) == f"{hs.EVAL_END}-01"
